@@ -132,3 +132,16 @@ async def get_current_user_dep(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return await get_current_user(db, token)
+
+
+async def require_admin_dep(
+    user: User = Depends(get_current_user_dep),
+) -> User:
+    """FastAPI dependency requiring an authenticated admin user."""
+    if not user.is_admin:
+        raise AppException(
+            status_code=403,
+            code="FORBIDDEN",
+            message="Admin privileges required",
+        )
+    return user

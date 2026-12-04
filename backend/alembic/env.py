@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from app.db.base import Base
-from app.models import user, link  # noqa: F401
+from app.models import click, link, user  # noqa: F401
 from app.core.config import settings
 
 # this is the Alembic Config object

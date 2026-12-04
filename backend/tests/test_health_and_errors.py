@@ -5,7 +5,11 @@ class TestHealthAndErrorFormat:
     async def test_health_ok(self, client: AsyncClient, db_session):
         resp = await client.get("/api/health")
         assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "database": "connected"}
+        assert resp.json() == {
+            "status": "ok",
+            "database": "connected",
+            "cache": "connected",
+        }
 
     async def test_validation_error_uses_standard_shape(
         self, client: AsyncClient, auth_headers: dict

@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import AppException
 from app.models.link import Link
 from app.models.user import User
@@ -60,7 +61,7 @@ async def create_link(
     user: User,
     data: LinkCreateRequest,
 ) -> Link:
-    """Create a new short link."""
+    """Create a new short link after validating URL, expiry, and per-user quota."""
     is_valid, error = validate_url(data.destination_url)
     if not is_valid:
         raise AppException(status_code=400, code="INVALID_URL", message=error)
@@ -73,6 +74,21 @@ async def create_link(
         )
 
     owner_id = user.id
+
+    if settings.USER_LINK_QUOTA > 0:
+        count_result = await db.execute(
+            select(func.count(Link.id)).where(
+                Link.user_id == owner_id,
+                Link.deleted_at.is_(None),
+            )
+        )
+        current_count = int(count_result.scalar_one())
+        if current_count >= settings.USER_LINK_QUOTA:
+            raise AppException(
+                status_code=403,
+                code="QUOTA_EXCEEDED",
+                message=f"Per-user link quota of {settings.USER_LINK_QUOTA} links exceeded",
+            )
 
     if data.custom_alias is not None:
         alias_error = validate_custom_alias(data.custom_alias)
@@ -202,6 +218,22 @@ async def delete_link(db: AsyncSession, link: Link) -> None:
     link.updated_at = now
     link.is_active = False
     await db.flush()
+
+
+async def admin_disable_link(db: AsyncSession, link_id: UUID) -> Link:
+    """Disable any non-deleted link regardless of owner (admin action)."""
+    result = await db.execute(
+        select(Link).where(Link.id == link_id, Link.deleted_at.is_(None))
+    )
+    link = result.scalar_one_or_none()
+    if link is None:
+        raise AppException(status_code=404, code="NOT_FOUND", message="Link not found")
+
+    link.is_active = False
+    link.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    await db.refresh(link)
+    return link
 
 
 async def check_alias_availability(

@@ -1,27 +1,28 @@
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import settings
 from app.core.exceptions import (
     AppException,
     app_exception_handler,
+    generic_exception_handler,
     http_exception_handler,
     validation_exception_handler,
-    generic_exception_handler,
 )
-from app.db.session import close_db, engine
+from app.db.session import close_db
 from app.middleware.logging import RequestLoggingMiddleware
-from app.routers import health, auth, links, aliases, redirect
-from fastapi.exceptions import RequestValidationError
-from starlette.exceptions import HTTPException as StarletteHTTPException
+from app.routers import admin, aliases, auth, health, links, redirect
+from app.services.cache_service import close_valkey
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
     yield
-    # Shutdown
+    await close_valkey()
     await close_db()
 
 
@@ -58,6 +59,7 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(links.router)
 app.include_router(aliases.router)
+app.include_router(admin.router)
 app.include_router(redirect.router)
 
 

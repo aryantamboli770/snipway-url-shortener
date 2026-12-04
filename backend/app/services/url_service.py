@@ -168,11 +168,17 @@ def is_private_or_reserved_ip(
 
 
 def is_hostname_blocked(hostname: str) -> bool:
-    """Check if hostname is localhost, local/internal, or another blocked host."""
+    """Check if hostname is localhost, local/internal, or on the configured blocklist."""
     hostname_lower = hostname.lower().rstrip(".")
     if hostname_lower in BLOCKED_HOSTNAMES:
         return True
-    return any(hostname_lower.endswith(suffix) for suffix in BLOCKED_SUFFIXES)
+    if any(hostname_lower.endswith(suffix) for suffix in BLOCKED_SUFFIXES):
+        return True
+    for blocked in settings.BLOCKED_DOMAINS:
+        domain = blocked.strip().lower().rstrip(".")
+        if domain and (hostname_lower == domain or hostname_lower.endswith(f".{domain}")):
+            return True
+    return False
 
 
 def _extract_host_and_port(parsed) -> Tuple[str, Optional[int]]:
@@ -296,7 +302,7 @@ def validate_url(destination_url: str) -> Tuple[bool, str]:
             )
     else:
         if is_hostname_blocked(host):
-            return False, "URL host is blocked (localhost, .local, or internal domain)"
+            return False, "URL host is blocked (localhost, local, or blocklisted domain)"
 
     if is_redirect_loop(destination_url):
         return False, "URL points to our own short domain (redirect loop)"

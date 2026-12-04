@@ -39,3 +39,4 @@ class Link(Base):
     )
 
     user: Mapped["User"] = relationship("User", back_populates="links")
+    clicks: Mapped[list["Click"]] = relationship("Click", back_populates="link")

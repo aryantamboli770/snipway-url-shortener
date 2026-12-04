@@ -158,4 +158,14 @@ class TestAuthMe:
 class TestJwtConfigValidation:
     def test_short_jwt_secret_rejected(self):
         with pytest.raises(ValidationError):
-            Settings(JWT_SECRET_KEY="too_short_secret")
+            Settings(
+                JWT_SECRET_KEY="too_short_secret",
+                IP_HASH_SECRET="valid_ip_hash_secret_at_least_32_chars",
+            )
+
+    def test_short_ip_hash_secret_rejected(self):
+        with pytest.raises(ValidationError):
+            Settings(
+                JWT_SECRET_KEY="valid_jwt_secret_at_least_32_characters",
+                IP_HASH_SECRET="short",
+            )
