@@ -210,22 +210,27 @@ def _extract_host_and_port(parsed) -> Tuple[str, Optional[int]]:
 
 
 def is_redirect_loop(destination_url: str) -> bool:
-    """Check if destination URL points back to our own short domain."""
+    """Check if destination URL points back to our own short domain or public base URL."""
     try:
         parsed = urlparse(destination_url)
-        short_domain = urlparse(settings.SHORT_DOMAIN)
         dest_host, dest_port = _extract_host_and_port(parsed)
-        own_host, own_port = _extract_host_and_port(short_domain)
-        if not dest_host or not own_host:
+        if not dest_host:
             return False
-        if dest_host != own_host:
-            return False
-        # Same host: block if ports match, or if both use standard HTTP/HTTPS ports
-        return dest_port == own_port or (
-            dest_port in (80, 443) and own_port in (80, 443)
-        )
+
+        for candidate in (settings.SHORT_DOMAIN, settings.PUBLIC_BASE_URL):
+            if not candidate:
+                continue
+            own_parsed = urlparse(candidate)
+            own_host, own_port = _extract_host_and_port(own_parsed)
+            if not own_host or dest_host != own_host:
+                continue
+            if dest_port == own_port or (
+                dest_port in (80, 443) and own_port in (80, 443)
+            ):
+                return True
     except Exception:
         return False
+    return False
 
 
 def validate_url(destination_url: str) -> Tuple[bool, str]:

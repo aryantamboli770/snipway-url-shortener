@@ -27,7 +27,7 @@
 
 ## ADR 6: URL Validation Without Fetching Destination URLs
 - **Context**: User-provided destination URLs must be validated before storage, and we explicitly do not fetch destination URLs from the backend.
-- **Decision**: Centralize validation in `app/services/url_service.py`: require `http`/`https`, max length 2048, reject control characters, embedded credentials (`user:pass@host`), whitespace in host, `localhost`/`.local` hostnames, configured blocklisted domains (`BLOCKED_DOMAINS`), private/loopback/link-local/reserved IPv4 & IPv6 literals (including decimal, hex, octal, and shorthand IPv4 forms), and the app's own `SHORT_DOMAIN` (redirect loops).
+- **Decision**: Centralize validation in `app/services/url_service.py`: require `http`/`https`, max length 2048, reject control characters, embedded credentials (`user:pass@host`), whitespace in host, `localhost`/`.local` hostnames, configured blocklisted domains (`BLOCKED_DOMAINS`), private/loopback/link-local/reserved IPv4 & IPv6 literals (including decimal, hex, octal, and shorthand IPv4 forms), and redirect loops against both `SHORT_DOMAIN` and `PUBLIC_BASE_URL`.
 - **Why**:
   - **Not SSRF protection today**: Because the backend never sends HTTP requests to destination URLs, rejecting private IPs does **not** protect against server-side SSRF today. Instead, it prevents creating shortened links that bounce visitors' browsers into their own `localhost` or private LAN services (client-side abuse / link hygiene) and provides defense-in-depth if a link previewer/checker is ever added later.
   - **Why not fetch URLs?** Fetching user-supplied URLs would introduce real SSRF risk, outbound latency, bandwidth cost, and reliability failures if a target site is temporarily down.
@@ -47,7 +47,7 @@
 - **Context**: Avoiding redundant database indexes and ensuring license compliance for a commercial/paid student pack.
 - **Decision**:
   - Rely on the implicit unique B-tree indexes created by PostgreSQL `UNIQUE` constraints on `users.email` and `links.code` instead of creating duplicate explicit indexes; keep `(user_id, created_at DESC)` for link listings and `(link_id, clicked_at)` for click analytics.
-  - Use `psycopg[binary]` (`psycopg` 3), which is licensed under **`LGPL-3.0-or-later`**, while all other dependencies use permissive licenses (MIT, BSD, Apache-2.0, PSF/ISC). No GPL or AGPL packages are used.
+  - Use `psycopg[binary]` (`psycopg` 3), which is licensed under **`LGPL-3.0-or-later`**, while all other dependencies use permissive licenses (MIT, BSD, Apache-2.0, ISC). No GPL or AGPL packages are used.
 - **Why**: Redundant indexes waste disk space and slow down writes without improving reads. `psycopg` 3 is the standard maintained PostgreSQL driver for SQLAlchemy 2.x, and LGPL-3.0-or-later is compatible with our codebase when used as a library dependency.
 
 ## ADR 10: Valkey (BSD-3-Clause) + `redis-py` (MIT) with Versioned Cache Invalidation
@@ -57,27 +57,39 @@
   - Cap cache TTL to `min(CACHE_TTL_SECONDS, seconds_until_expires_at)` so expired links are never served from cache.
   - Invalidate cache **only after `db.commit()` succeeds** via an atomic Lua script that deletes `redirect:link:{code}` and increments `redirect:ver:{code}`. Cache writes check that `redirect:ver:{code}` has not changed since the DB read began.
   - Fall back directly to PostgreSQL if Valkey is unreachable.
-- **Why**:
-  - Valkey keeps an open-source BSD license (unlike Redis 7.4+ SSPL/RSALv2).
-  - Without version checking, a concurrent redirect that read an active row *before* a disable/delete commit could write the stale row into Valkey *after* invalidation ran (cache race). Checking `redirect:ver:{code}` atomically in Lua prevents stale cache repopulation.
-  - If Valkey is unreachable during invalidation, logging the failure and keeping `CACHE_TTL_SECONDS=300` bounds the worst-case stale window to 5 minutes after Valkey recovers.
+- **Why**: Valkey preserves a permissive BSD license. Version checking in Lua prevents a concurrent redirect that read an active row *before* a disable/delete commit from writing stale data into Valkey *after* invalidation. Keeping `CACHE_TTL_SECONDS=300` bounds any worst-case stale window if Valkey was unreachable during invalidation.
 
 ## ADR 11: Non-Blocking Click Tracking & Privacy-Preserving Analytics
-- **Context**: Recording redirect analytics without delaying `302` responses or storing PII (raw IPs / full referrer URLs).
+- **Context**: Recording redirect analytics without delaying `302` responses or storing PII.
 - **Decision**:
-  - Dispatch click persistence via FastAPI `BackgroundTasks` after preparing the `302` redirect response.
-  - Store `clicked_at` (UTC), `referrer_domain` (hostname only), `device_category` (`mobile`, `tablet`, `desktop`, `bot`, `unknown`), `is_bot`, and `ip_hash = HMAC-SHA256(IP_HASH_SECRET, f"{UTC_YYYY-MM-DD}:{client_ip}")`.
+  - Dispatch click persistence via FastAPI `BackgroundTasks` after preparing the `302` response.
+  - Store `clicked_at` (UTC), `referrer_domain` (hostname only), `device_category`, `is_bot`, and `ip_hash = HMAC-SHA256(IP_HASH_SECRET, f"{UTC_YYYY-MM-DD}:{client_ip}")`.
   - Deduplicate rapid repeat clicks per `(link_id, ip_hash)` in Valkey (`SET NX EX` for `CLICK_DEDUPE_SECONDS=60`).
-  - Scope analytics queries in UTC with inclusive `start_date` and `end_date`, and report multi-day unique counts explicitly as `sum_of_daily_unique_visitors`.
-- **Why**:
-  - Background writes keep redirect latency low and unaffected by analytics DB load.
-  - Keyed daily HMAC hashes prevent reversing IPs and rotate every UTC day, meaning cross-day unique visitors cannot be linked; reporting `sum_of_daily_unique_visitors` accurately communicates what the metric measures.
-- **What Can Be Lost**: In-flight clicks can be lost if the worker process crashes/`SIGKILL`s after sending the `302` response and before the background DB commit completes, or if PostgreSQL errors during the background write. If Valkey is down, click deduplication is skipped (clicks are still recorded).
+  - Scope analytics queries in UTC with inclusive `start_date` and `end_date`, reporting multi-day unique counts as `sum_of_daily_unique_visitors`.
+- **What Can Be Lost**: In-flight clicks can be lost on process `SIGKILL` after `302` is sent or on background DB write errors; deduplication is skipped while Valkey is down.
 
-## ADR 12: Fail-Open Rate Limiting & Untrusted Proxy Headers by Default
-- **Context**: Protecting auth, link creation, and redirect endpoints from abuse without taking down the service if Valkey fails, while preventing IP-spoofing bypasses.
+## ADR 12: Unspoofable Trusted Proxy Handling & Fail-Open Rate Limiting
+- **Context**: Running FastAPI behind Nginx in Docker without allowing clients to spoof `X-Forwarded-For` / `X-Real-IP`.
 - **Decision**:
-  - Enforce fixed-window counters in Valkey via an atomic Lua script (`429` with `Retry-After` header).
+  - Keep `backend` internal to the Docker Compose network (no host port published in full-stack Compose).
+  - Have Nginx overwrite `X-Real-IP $remote_addr` and `X-Forwarded-For $remote_addr` (ignoring client-supplied forwarding headers).
+  - In FastAPI (`rate_limit_service.py`), keep `TRUST_PROXY_HEADERS=false` by default in local dev, and when `true` in Compose, accept proxy headers **only** when the immediate TCP peer IP falls inside the narrow fixed `TRUSTED_PROXY_CIDRS` Compose subnet (`172.28.10.0/28` by default, configurable via `COMPOSE_SUBNET`). Note: on Docker Desktop for Mac, traffic from macOS into a published port arrives at Nginx with `$remote_addr` equal to the Compose bridge gateway IP (observed as `172.28.20.1` on `172.28.20.0/28`).
   - Fail open (allow traffic and log a warning) if Valkey is unreachable.
-  - Keep `TRUST_PROXY_HEADERS=false` by default so `X-Forwarded-For` / `X-Real-IP` headers are ignored unless explicitly enabled behind a trusted reverse proxy in Docker/production.
-- **Why**: A cache outage should not cause a full redirect/login outage; however, failing open removes login brute-force and rate-limit protection while Valkey is down (documented in `README.md`). Ignoring `X-Forwarded-For` by default prevents clients from spoofing random IPs to bypass rate limits or poison IP hashes, while the `TRUST_PROXY_HEADERS` toggle prepares Step 3 reverse-proxy deployments where all Docker traffic would otherwise share the proxy's IP.
+- **Why**: Prevents clients from forging headers to bypass rate limits or poison analytics hashes while handling reverse-proxy deployments cleanly. Failing open preserves redirect availability at the documented cost of temporarily disabling brute-force rate limits while Valkey is down.
+
+## ADR 13: Snipway Frontend Auth Token Storage & WCAG AA Contrast
+- **Context**: Choosing browser JWT storage and accessible light/dark accent colors.
+- **Decision**:
+  - Store the Bearer JWT in `localStorage` (`snipway_access_token`) with a single centralized API client (`frontend/src/lib/api.ts`) handling `401` auto-logout and `429 Retry-After`.
+  - **XSS Trade-off**: Keeping the JWT in `localStorage` avoids CSRF and keeps the backend stateless for a student project, **but any XSS vulnerability can read `localStorage`**. In production, switching to `HttpOnly; Secure; SameSite=Lax` cookies mitigates token theft via XSS. React's automatic escaping and avoiding `dangerouslySetInnerHTML` reduce XSS surface in this app.
+  - **WCAG AA Accent Contrast**:
+    - Light mode (`#F5F5F7` bg, `#FFFFFF` card): `#0066CC` achieves **5.57:1** on `#FFFFFF` and **5.11:1** on `#F5F5F7` (both as text and as button background with `#FFFFFF` text).
+    - Dark mode (`#000000` bg, `#1C1C1E` card): `#3B9EFF` achieves **6.09:1** on `#1C1C1E` and **7.52:1** on `#000000` for accent text, while `#0066CC` achieves **5.57:1** for buttons with `#FFFFFF` text (and `3.06:1`/`3.77:1` UI component contrast against dark surfaces).
+
+## ADR 14: Nginx Routing Split & Reserved Frontend Routes
+- **Context**: Avoiding collisions between SPA browser routes (`/login`, `/dashboard`, `/links/...`) and short-code redirects (`/{code}`), while serving friendly HTML 404/410 pages for unknown or disabled short links.
+- **Decision**:
+  - Reserve every top-level SPA route segment (`login`, `register`, `dashboard`, `links`, `analytics`) in `backend/app/services/link_service.py`'s `RESERVED_ALIASES`.
+  - Route `/`, `/login`, `/register`, `/dashboard`, `/links/*`, `/analytics/*`, and `/assets/*` directly to static SPA files in Nginx.
+  - Proxy `/api/*`, `/docs`, `/redoc`, `/openapi.json` to FastAPI with `proxy_intercept_errors off` (preserving JSON errors).
+  - Proxy `^/[A-Za-z0-9_-]{3,32}$` to FastAPI with `proxy_intercept_errors on` and `error_page 404 /404.html; error_page 410 /410.html;` so browsers see friendly Snipway 404/410 pages while preserving HTTP `404` and `410` status codes.

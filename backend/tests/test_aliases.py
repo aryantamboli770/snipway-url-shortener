@@ -119,3 +119,7 @@ class TestCustomAliases:
         )
         assert still_taken.status_code == 200
         assert still_taken.json() == {"available": False, "alias": "fresh_alias-1"}
+
+    def test_all_frontend_routes_are_reserved(self):
+        frontend_routes = {"login", "register", "dashboard", "links", "analytics"}
+        assert frontend_routes.issubset(RESERVED_ALIASES)

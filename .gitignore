@@ -45,3 +45,8 @@ htmlcov/
 
 # Docker
 .docker/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+

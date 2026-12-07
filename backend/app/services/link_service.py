@@ -23,14 +23,17 @@ MAX_CODE_GENERATION_RETRIES = 5
 RESERVED_ALIASES = {
     "api",
     "admin",
-    "health",
+    "analytics",
+    "assets",
+    "dashboard",
     "docs",
-    "redoc",
-    "openapi",
+    "health",
+    "links",
     "login",
+    "openapi",
+    "redoc",
     "register",
     "static",
-    "assets",
 }
 
 

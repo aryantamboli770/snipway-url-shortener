@@ -58,6 +58,7 @@ class TestClickTrackingAndAnalytics:
         client: AsyncClient,
         auth_headers: dict,
         auth_headers2: dict,
+        db_session: AsyncSession,
         monkeypatch,
     ):
         monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
@@ -71,6 +72,7 @@ class TestClickTrackingAndAnalytics:
         link_id = created.json()["id"]
 
         requests = [
+            ("198.51.100.9", "https://github.com/org/repo", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"),
             ("198.51.100.10", "https://google.com/search?q=x", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148"),
             ("198.51.100.11", "https://github.com/org/repo", "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)"),
             ("198.51.100.12", None, "curl/8.4.0"),
@@ -100,20 +102,34 @@ class TestClickTrackingAndAnalytics:
         )
         assert analytics.status_code == 200
         body = analytics.json()
-        assert body["total_clicks"] == 6
+        assert body["total_clicks"] == 7
         assert body["bot_clicks"] == 3
-        assert body["sum_of_daily_unique_visitors"] == 6
+        assert body["sum_of_daily_unique_visitors"] == 7
         assert {d["device_category"]: d["count"] for d in body["devices"]} == {
             "bot": 3,
+            "desktop": 1,
             "mobile": 1,
             "tablet": 1,
             "unknown": 1,
         }
         assert {r["referrer_domain"]: r["count"] for r in body["top_referrers"]} == {
             "direct": 3,
+            "github.com": 2,
             "google.com": 2,
-            "github.com": 1,
         }
+
+        # Verify raw IP addresses are never stored in DB or returned in analytics
+        stored_clicks = (
+            await db_session.execute(select(Click).where(Click.link_id == UUID(link_id)))
+        ).scalars().all()
+        assert len(stored_clicks) == 7
+        raw_ips = [ip for ip, _, _ in requests]
+        for row in stored_clicks:
+            assert len(row.ip_hash) == 64
+            for raw_ip in raw_ips:
+                assert raw_ip not in row.ip_hash
+                assert raw_ip not in (row.referrer_domain or "")
+        assert "198.51.100." not in analytics.text
 
     async def test_empty_link_analytics(
         self, client: AsyncClient, auth_headers: dict
@@ -254,3 +270,38 @@ class TestClickTrackingAndAnalytics:
         )
         assert invalid.status_code == 400
         assert invalid.json()["error"]["code"] == "INVALID_DATE_RANGE"
+
+    async def test_top_referrers_limit_20_and_descending_order(
+        self, client: AsyncClient, auth_headers: dict, db_session: AsyncSession
+    ):
+        created = await client.post(
+            "/api/links",
+            headers=auth_headers,
+            json={"destination_url": "https://example.com/refs", "custom_alias": "ref-top20"},
+        )
+        link_id = UUID(created.json()["id"])
+        now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+        clicks_to_add = []
+        for idx in range(25):
+            count = idx + 1  # ref-24 has 25 clicks, ref-00 has 1 click
+            for c in range(count):
+                clicks_to_add.append(
+                    Click(
+                        link_id=link_id,
+                        clicked_at=now,
+                        referrer_domain=f"ref-{idx:02d}.example",
+                        device_category="desktop",
+                        ip_hash=compute_daily_ip_hash(f"198.51.100.{c + 1}", now),
+                        is_bot=False,
+                    )
+                )
+        db_session.add_all(clicks_to_add)
+        await db_session.commit()
+
+        resp = await client.get(f"/api/links/{link_id}/analytics", headers=auth_headers)
+        assert resp.status_code == 200
+        refs = resp.json()["top_referrers"]
+        assert len(refs) == 20
+        assert refs[0] == {"referrer_domain": "ref-24.example", "count": 25}
+        assert refs[-1] == {"referrer_domain": "ref-05.example", "count": 6}

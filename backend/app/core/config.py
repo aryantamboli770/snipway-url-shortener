@@ -12,7 +12,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    APP_NAME: str = "URL Shortener & Analytics Engine"
+    APP_NAME: str = "Snipway — URL Shortener & Analytics Engine"
     ENVIRONMENT: str = "development"
 
     # Database
@@ -30,15 +30,21 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
 
-    # Shortener settings
+    # Shortener & Proxy settings
     SHORT_DOMAIN: str = "http://localhost:8000"
+    PUBLIC_BASE_URL: str = "http://localhost:8000"
     CORS_ORIGINS: Annotated[List[str], NoDecode] = [
         "http://localhost:3000",
+        "http://localhost:5173",
         "http://localhost:8000",
+        "http://localhost:8080",
         "http://127.0.0.1:3000",
+        "http://127.0.0.1:5173",
         "http://127.0.0.1:8000",
+        "http://127.0.0.1:8080",
     ]
     TRUST_PROXY_HEADERS: bool = False
+    TRUSTED_PROXY_CIDRS: Annotated[List[str], NoDecode] = ["127.0.0.1/32"]
 
     # Caching, Analytics & Abuse Protection
     CACHE_TTL_SECONDS: int = 300
@@ -72,7 +78,7 @@ class Settings(BaseSettings):
             raise ValueError("JWT_ALGORITHM must be HS256")
         return v
 
-    @field_validator("CORS_ORIGINS", "BLOCKED_DOMAINS", mode="before")
+    @field_validator("CORS_ORIGINS", "BLOCKED_DOMAINS", "TRUSTED_PROXY_CIDRS", mode="before")
     @classmethod
     def parse_string_list(cls, v: Union[str, List[str]]) -> List[str]:
         if isinstance(v, str):

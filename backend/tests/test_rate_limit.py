@@ -128,9 +128,17 @@ class TestRateLimits:
         assert r1.status_code == 302
         assert r2.status_code == 429
 
-        # When TRUST_PROXY_HEADERS=True, distinct forwarded IPs get distinct buckets
+        # When TRUST_PROXY_HEADERS=True and peer is in TRUSTED_PROXY_CIDRS, distinct forwarded IPs get distinct buckets
         monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+        monkeypatch.setattr(settings, "TRUSTED_PROXY_CIDRS", ["127.0.0.1/32"])
         r3 = await client.get(
             "/proxy-off", headers={"X-Forwarded-For": "3.3.3.3"}, follow_redirects=False
         )
         assert r3.status_code == 302
+
+        # When peer IP (127.0.0.1) is NOT in TRUSTED_PROXY_CIDRS, spoofed headers are ignored
+        monkeypatch.setattr(settings, "TRUSTED_PROXY_CIDRS", ["172.28.10.0/28"])
+        r4 = await client.get(
+            "/proxy-off", headers={"X-Real-IP": "4.4.4.4", "X-Forwarded-For": "4.4.4.4"}, follow_redirects=False
+        )
+        assert r4.status_code == 429

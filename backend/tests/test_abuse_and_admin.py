@@ -204,3 +204,65 @@ class TestAdminCliSubprocess:
 
         await db_session.refresh(regular)
         assert regular.is_admin is True
+
+    async def test_cli_subprocess_error_cases(self, db_session: AsyncSession, test_user):
+        env = _cli_test_env()
+
+        # Duplicate email fails cleanly with non-zero exit
+        dup_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.cli",
+                "create-admin",
+                "--email",
+                test_user.email,
+            ],
+            cwd=BACKEND_DIR,
+            env=env,
+            input="StrongAdminPass123!\n",
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert dup_proc.returncode == 1
+        assert "already exists" in dup_proc.stderr
+
+        # Short password fails cleanly
+        short_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.cli",
+                "create-admin",
+                "--email",
+                "shortpw@example.com",
+            ],
+            cwd=BACKEND_DIR,
+            env=env,
+            input="short\n",
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert short_proc.returncode == 1
+        assert "Password must be between 8 and 128 characters" in short_proc.stderr
+
+        # Promote unknown user fails cleanly
+        unknown_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.cli",
+                "promote-admin",
+                "--email",
+                "missing-user@example.com",
+            ],
+            cwd=BACKEND_DIR,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert unknown_proc.returncode == 1
+        assert "not found" in unknown_proc.stderr

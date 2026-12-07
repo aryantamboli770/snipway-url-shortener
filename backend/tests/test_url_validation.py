@@ -92,3 +92,11 @@ class TestUrlValidationAPI:
         body = resp.json()
         assert body["error"]["code"] == "INVALID_URL"
         assert body["error"]["message"]
+
+    def test_redirect_loop_checks_public_base_url(self, monkeypatch):
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://go.snipway.example:8443")
+        ok, err = validate_url("https://go.snipway.example:8443/abc")
+        assert ok is False
+        assert "redirect loop" in err.lower()

@@ -11,6 +11,14 @@ class TestHealthAndErrorFormat:
             "cache": "connected",
         }
 
+    async def test_public_config_endpoint(self, client: AsyncClient, monkeypatch):
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://snipway.example/")
+        resp = await client.get("/api/config")
+        assert resp.status_code == 200
+        assert resp.json()["public_base_url"] == "https://snipway.example"
+
     async def test_validation_error_uses_standard_shape(
         self, client: AsyncClient, auth_headers: dict
     ):
